@@ -21,7 +21,7 @@ Depends:
 Recommends:
  libnotify-bin,
 Suggests:
- microsoft-office-online-server (см. README: интеграция с фермой OOS 2019),
+ xdg-desktop-portal,
 Description: Local WOPI host for Microsoft Office Online Server 2019
  Клиентское приложение для рабочих станций Debian 12/13: локальный
  WOPI-сервер (MS-WOPI host) + открытие docx/xlsx/pptx в браузере

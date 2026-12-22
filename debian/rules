@@ -2,7 +2,7 @@
 # debian/rules — сборка wopi-client для Debian 12 (bookworm) и 13 (trixie)
 
 %:
-	dh $@ --with python3 --buildsystem=pybuild
+	dh $@ --with python3 --buildsystem=pybuild --buildprofile=pypi+setup
 
 execute_after_dh_auto_install:
 	mkdir -p debian/wopi-client/usr/share/applications
@@ -13,4 +13,4 @@ execute_after_dh_auto_install:
 	install -m 644 packaging/icons/wopi-client.png debian/wopi-client/usr/share/icons/hicolor/256x256/apps/
 	install -m 755 packaging/session-start.sh debian/wopi-client/usr/share/wopi-client/
 	sed 's|/usr/share/wopi-client/session-start.sh|/usr/bin/env wopi-client --help|' \
-	    packaging/wopi-client-autostart.desktop > debian/wopi-client/etc/xdg/autostart/wopi-client-autostart.desktop
+		packaging/wopi-client-autostart.desktop > debian/wopi-client/etc/xdg/autostart/wopi-client-autostart.desktop
