@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Интеграционный тест: эмулирует WOPI-клиент (OnlyOffice Document Server),
-который работает с локальным wopi-сервером приложения.
+"""Интеграционный тест: эмулирует WOPI-клиент (ферма Microsoft Office
+Online Server 2019 / WAC), который работает с локальным wopi-сервером.
 
 Запуск:  python3 test/test_wopi.py   (или pytest test/)
 """
@@ -48,6 +48,7 @@ class WopiProtocolTest(unittest.TestCase):
         cls.base = base_url
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
 
+        app._DISCOVERY_CACHE.clear()  # не ходить на вымышленный oos.test.local
         tok = app.STORE.create(cls.doc, "edit")
         cls.token = tok.token
         cls.opener = urllib.request.build_opener(NoVerifyHandler())
@@ -148,15 +149,17 @@ class WopiProtocolTest(unittest.TestCase):
         self.assertEqual(hdrs.get("X-WOPI-Lock"), "mine")
         self.wopi("/unlock", method="POST", headers={"X-WOPI-Lock": "mine"})
 
-    def test_05_launch_page_contains_docsapi_config(self):
+    def test_05_launch_page_ms_wopi_url(self):
+        """Страница запуска содержит стандартный WOPI-URL Microsoft OOS."""
         status, _, body = self.req(f"/launch/{self.token}")
         self.assertEqual(status, 200)
         html = body.decode()
-        self.assertIn("web-apps/apps/api/documents/api.js", html)
-        self.assertIn("DocsAPI.DocEditor", html)
-        self.assertIn('"fileType": "docx"', html.replace("'", '"'))
-        self.assertIn(f"/wopi/files/{self.token}", html)
-        self.assertIn("callbackUrl", html)
+        # wopiw.aspx + WOPISrc + AccessTokens=<token>|<proofkeyid>
+        self.assertIn("/wopiw.aspx", html)
+        self.assertIn("WOPISrc=", html)
+        self.assertIn("AccessTokens=", html)
+        self.assertIn(f"%2Fwopi%2Ffiles%2F{self.token}", html)
+        self.assertIn(self.token, html)
 
     def test_06_invalid_token(self):
         status, _, _ = self.req("/wopi/files/deadbeef")
@@ -198,7 +201,7 @@ class WopiProtocolTest(unittest.TestCase):
         self.assertEqual(rc, 2)
 
     def test_11_discovery_manifest(self):
-        """WOPI discovery для ONLYOFFICE OOS 2019: манифест приложений."""
+        """WOPI discovery (JSON-алиас): манифест приложений хоста."""
         status, _, body = self.req("/wopi/discovery")
         self.assertEqual(status, 200)
         doc = json.loads(body)
@@ -210,6 +213,35 @@ class WopiProtocolTest(unittest.TestCase):
         self.assertEqual(apps["Word.docx.edit"]["type"], "edit")
         self.assertIn("/launch/{token}", apps["Word.docx"]["urlsrc"])
         self.assertEqual(doc["properties"]["AppName"], "wopi-client")
+
+    def test_13_discovery_xml_ms_ofd(self):
+        """GET /hosting/discovery — discovery XML в формате MS-OFD (OOS 2019)."""
+        status, hdrs, body = self.req("/hosting/discovery")
+        self.assertEqual(status, 200)
+        xml = body.decode()
+        self.assertIn("application/xml", hdrs.get("Content-Type", ""))
+        self.assertIn("<wopi-discovery>", xml)
+        self.assertIn('<app name="Word">', xml)
+        self.assertIn('<app name="Excel">', xml)
+        self.assertIn('<app name="PowerPoint">', xml)
+        self.assertIn('name="edit" ext="docx"', xml)
+        self.assertIn("urlsrc=", xml)
+
+    def test_14_lock_query_style_action(self):
+        """Канонический MS-WOPI стиль: POST /wopi/files/<id>?lock."""
+        base = f"/wopi/files/{self.token}"
+        st, _, _ = self.req(base + "?access_token=" + self.token + "&lock",
+                            method="POST",
+                            headers={"X-WOPI-Override": "LOCK",
+                                     "X-WOPI-Lock": "qlock1"})
+        self.assertEqual(st, 200)
+        st, _, _ = self.req(base + "/contents?access_token=" + self.token)
+        self.assertEqual(st, 200)
+        st, _, _ = self.req(base + "?access_token=" + self.token + "&unlock",
+                            method="POST",
+                            headers={"X-WOPI-Override": "UNLOCK",
+                                     "X-WOPI-Lock": "qlock1"})
+        self.assertEqual(st, 200)
 
     def test_12_launch_mode_override(self):
         """/launch/<token>?mode=view переключает режим (из URL шаблонов discovery)."""

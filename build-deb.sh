@@ -22,14 +22,14 @@ fi
 
 # Синхронизируем версию в debian/changelog
 dch --newversion "${VERSION}-1" -M --distribution "${DISTRO:-unstable}" \
-    "wopi-client ${VERSION}: локальный WOPI-сервер для OnlyOffice OOS 2019" 2>/dev/null || {
+    "wopi-client ${VERSION}: локальный WOPI-сервер для Microsoft OOS 2019" 2>/dev/null || {
     mkdir -p debian
     DATE=$(date -R)
     cat > debian/changelog <<EOF
 wopi-client (${VERSION}-1) ${DISTRO:-unstable}; urgency=medium
 
   * Локальный WOPI-сервер (CheckFileInfo/GetFile/PutFile/Lock/Unlock).
-  * Интеграция с OnlyOffice Online Office Server 2019 через браузер.
+  * Интеграция с Microsoft Office Online Server 2019 через браузер (WOPI).
   * Ассоциации с форматами MS Office по умолчанию (.desktop + defaults.list).
 
  -- wopi-client maintainers <maintainers@example.com>  ${DATE}

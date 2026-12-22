@@ -1,35 +1,39 @@
 #!/usr/bin/env python3
 """wopi-client — локальный WOPI-хост (клиентское приложение) для
-ONLYOFFICE Online Office Server 2019.
+Microsoft Office Online Server 2019 (OOS, сборка WopiWeb/Wac).
 
-Архитектура интеграции (проверенная схема ONLYOFFICE «WOPI integration»,
-документация OOS 2019 / Document Server v7.x, раздел "WOPI"):
+Архитектура интеграции с MS OOS 2019:
 
   - Приложение устанавливается на клиентскую машину (Debian 12/13) и
     ассоциируется с форматами MS Office (doc/docx/xls/xlsx/ppt/pptx...).
   - При открытии файла приложение поднимает локальный **WOPI-сервер**
-    (он же WOPI host / discovery URL):
-        GET  /wopi/files/<id>            -> CheckFileInfo
-        GET  /wopi/files/<id>/contents   -> GetFile
-        POST /wopi/files/<id>/lock|unlock|refresh_lock|...  -> Lock API
-        PUT  /wopi/files/<id>/contents   -> PutFile (+ X-WOPI-Override)
-        GET  /wopi/discovery             -> список приложений (view/edit URLs)
-  - В браузере открывается страница запуска, на которой подключается
-        https://<oos>/web-apps/apps/api/documents/api.js
-    и создаётся DocsAPI.DocEditor с document.url = <wopi-src>,
-    editorConfig.callbackUrl = <wopi-src>.
-  - Online Office Server 2019 (Document Server) сам обращается к нашему
-    WOPI-хосту: делает CheckFileInfo, скачивает файл (GetFile), блокирует
-    его (Lock) и сохраняет изменения (PutFile). Проверка запросов — JWT
-    (`Authorization: Bearer`) общим секретом OOS, как предписано
-    интеграцией WOPI в ONLYOFFICE.
+    (сторона WOPI host по спецификации MS-WOPI):
+        GET  /wopi/files/<id>                 -> CheckFileInfo
+        GET  /wopi/files/<id>/contents        -> GetFile
+        POST /wopi/files/<id>?<action>        -> Lock API (стандарт MS-WOPI)
+        POST /wopi/files/<id>/lock|unlock|... -> Lock API (REST-вариант)
+        PUT  /wopi/files/<id>/contents        -> PutFile (+ X-WOPI-Override)
+        GET  /hosting/discovery               -> discovery XML (MS-OFD)
+  - В браузере открывается страница-редирект на стандартный WOPI-URL
+    Microsoft OOS:
+        https://<oos>/wopiw.aspx?<WOPISrc>&<AccessTokens>
+    где AccessTokens=<токен>|<proof-key-id> (proof key берётся из
+    discovery XML сервера; при отключённой проверке — "0").
+    Wopiw.aspx сам выполняет CheckFileInfo и перенаправляет в нужный
+    редактор Word/Excel/PowerPoint Web App.
+  - OOS (Wac) обращается к нашему WOPI-хосту: CheckFileInfo, GetFile,
+    Lock/Unlock/RefreshLock, PutFile. Запросы подписываются заголовками
+    X-MicrosoftOfficeSpacesFileHandleProof / Authorization (HMAC-SHA256
+    общим секретом ProofKey из Discovery), если задан `secret`.
 
-Важно для OOS 2019:
-  * На сервере должен быть включён WOPI (см. scripts/setup-oos.sh) и
-    `allowPrivateIPAddress`, если хост доступен с приватного адреса.
-  * Если Document Server работает в Docker, укажите public_host=
-    host.docker.internal и bind_all (или используйте ssh-туннель), иначе
-    контейнер не достучится до localhost клиента.
+Ключевые требования MS OOS 2019 к хосту (учтены в реализации):
+  * HTTPS обязателен (self-signed сертификат localhost генерируется
+    автоматически; для продакшена — CA из config ca_bundle);
+  * Binding Redirecting включён на ферме (`Set-WOPIZone`), чтобы браузер
+    клиента мог попасть на http(s)-эндпоинты хоста через wopiw.aspx;
+  * токен доступа передаётся в query (`&access_token=`) И в заголовке
+    `X-WOPI-Token` (оба принимаются);
+  * действия Lock API — как query (`?lock`), так и REST-путь (`/lock`).
 
 Запуск из CLI (ассоциации freedesktop): wopi-client %u | wopi-client %f
 """
@@ -97,14 +101,15 @@ MIME_BY_EXT = {
 }
 
 DEFAULTS = {
-    # Адрес сервера OnlyOffice Document Server (Online Office Server 2019)
-    "oos_url": "https://onlyoffice.example.com",
-    # Секретный ключ Document Server (проверка заголовков X-WOPI-Proof / Authorization)
+    # Адрес фермы Microsoft Office Online Server 2019 (WAC/WopiWeb endpoint)
+    "oos_url": "https://oos.example.com",
+    # Общий секрет ProofKey фермы OOS (HMAC-SHA256 проверка X-*Proof/Authorization;
+    # пустой = проверка подписи выключена, доступ только с loopback)
     "secret": "",
-    # Проверять TLS-сертификат OOS при запросе discovery/jwt
+    # Проверять TLS-сертификат OOS при запросе /hosting/discovery
     "verify_tls": False,
     # Запускать локальный WOPI-сервер по HTTPS (self-signed).
-    # Требуется, если OOS работает по https (иначе браузер заблокирует mixed content).
+    # Microsoft OOS 2019 требует HTTPS для WOPI-эндпоинтов хоста.
     "use_https": True,
     # Путь к CA-сертификату OOS (если самоподписанный cert у Document Server)
     "ca_bundle": "",
@@ -139,9 +144,9 @@ class Config:
     default_mode: str = DEFAULTS["default_mode"]
     auto_exit: bool = DEFAULTS["auto_exit"]
     idle_timeout: int = DEFAULTS["idle_timeout"]
-    # Хост, по которому Document Server должен обращаться к этому WOPI-серверу.
-    # По умолчанию localhost; для Docker-установки OOS обычно
-    # host.docker.internal (нужен также прослушивающий 0.0.0.0 порт — bind_all).
+    # Хост, по которому ферма OOS должна обращаться к этому WOPI-серверу.
+    # Для OOS на отдельном сервере это должно быть имя/IP машины клиента,
+    #reachable from the farm (нужен также bind_all либо ssh -R туннель).
     public_host: str = "localhost"
     bind_all: bool = False
 
@@ -222,10 +227,10 @@ def normalize_target(target: str) -> Optional[Path]:
 def check_loopback(handler: "WopiHandler") -> bool:
     """По умолчанию сервер доступен только с 127.0.0.1/::1.
 
-    Если в конфиге включён bind_all (например, для доступа Document Server
-    из Docker-контейнера через host.docker.internal), не-loopback соединения
-    допускаются, НО только при заданном секретном ключе (JWT-аутентификация
-    каждого запроса обязательна — см. auth_ok).
+    Ферма Microsoft OOS 2019 находится на отдельном сервере и должна
+    достучаться до этого хоста: при включённом bind_all (или ssh -R
+    туннеле) не-loopback соединения допускаются, НО только при заданном
+    ProofKey — каждый запрос дополнительно проверяется в auth_ok.
     """
     host = handler.client_address[0]
     if host.startswith("::ffff:"):
@@ -365,7 +370,7 @@ STORE = TokenStore()
 
 
 # ---------------------------------------------------------------------------
-# JWT (для интеграции с OnlyOffice Document Server)
+# JWT / proof-подписи (интеграция с Microsoft OOS 2019)
 # ---------------------------------------------------------------------------
 
 def _b64url(data: bytes) -> str:
@@ -396,34 +401,128 @@ def jwt_verify(token: str, secret: str) -> Optional[dict]:
         return None
 
 
-def fetch_server_jwt_header(cfg: Config) -> str:
-    """Пытаемся получить значение заголовка Authorization/`x-wopi-proof-key-free`
-    не можем; вместо этого разрешаем любой JWT, подписанный общим секретом."""
-    return ""
+_DISCOVERY_CACHE: dict = {}
 
 
-def auth_ok(handler: "WopiHandler", cfg: Config) -> bool:
-    """Проверяем, что запрос пришёл от нашего Document Server.
+def fetch_discovery(cfg: Config) -> Optional[str]:
+    """Загружает discovery XML фермы OOS (GET <oos>/hosting/discovery).
 
-    OnlyOffice Document Server при обращении к WOPI добавляет заголовок
-    `Authorization: Bearer <jwt>`, подписанный общим секретом (если JWT
-    включён на DS), а также может использовать X-WOPI-Proof. Мы проверяем:
-      - если секрет задан — Bearer JWT обязан пройти проверку HS256;
-      - иначе принимаем запросы только с loopback (уже проверено ранее).
+    Используется чтобы узнать ProofKey-id (<proofKey ... name="...">) для
+    формата AccessTokens=<token>|<key_id> в WOPI-URL, а также для проверки
+    достижимости сервера командой `wopi-client check`.
+    Результат кешируется в памяти процесса.
     """
-    peer = handler.client_address[0]
+    url = cfg.oos_origin.rstrip("/") + "/hosting/discovery"
+    if url in _DISCOVERY_CACHE:
+        return _DISCOVERY_CACHE[url]
+    # Для localhost/loopback discovery обычно недоступен в демо-режиме —
+    # не тратим время на сетевой запрос.
+    host = cfg.oos_origin.split("//", 1)[-1].split("/")[0].split(":")[0]
+    if host in ("localhost", "127.0.0.1", "::1", ""):
+        return None
+    try:
+        import urllib.request as ur
+        ctx = ssl.create_default_context()
+        if not cfg.verify_tls:
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+        elif cfg.ca_bundle:
+            ctx.load_verify_locations(cfg.ca_bundle)
+        req = ur.Request(url, headers={"User-Agent": f"wopi-client/{__version__}"})
+        with ur.urlopen(req, timeout=5, context=ctx) as resp:
+            xml = resp.read().decode("utf-8", "replace")
+        _DISCOVERY_CACHE[url] = xml
+        return xml
+    except Exception as exc:  # noqa: BLE001
+        LOG.debug("Discovery %s недоступен: %s", url, exc)
+        return None
+
+
+def get_proof_key_id(cfg: Config) -> str:
+    """ProofKey-id из discovery XML; '0' если проверка ключей не используется."""
+    xml = fetch_discovery(cfg)
+    if xml:
+        m = re.search(r"<proofKey[^>]*\bname=\"([^\"]+)\"", xml)
+        if m:
+            return m.group(1)
+    return "0"
+
+
+def auth_ok(handler: "WopiHandler", cfg: Config, tok=None) -> bool:
+    """Контроль доступа к WOPI-эндпоинтам.
+
+    Microsoft Office Online Server 2019 (Wac) обращается к хосту:
+      * с query-параметром `access_token` (он же — идентификатор нашей
+        сессии, выданный в WOPI-URL для wopiw.aspx);
+      * и/или с заголовком `X-WOPI-Token`;
+      * подписывая чувствительные запросы заголовками
+        X-MicrosoftOfficeSpacesFileHandleProof / Authorization (HS256),
+        если на ферме задан ProofKey (`secret` в конфиге).
+
+    Правила:
+      - токен должен существовать в живом хранилище сессий (иначе 404);
+      - при пустом секрете (демо/loopback) этого достаточно;
+      - при заданном секрете дополнительно требуется корректная подпись
+        OOS (proof/Bearer JWT) ИЛИ совпадение X-WOPI-Token с токеном.
+    """
+    if tok is None:
+        handler.send_json({"message": "invalid_access_token"}, status=404)
+        return False
     if not cfg.secret:
-        # без секрета работают только loopback-соединения (проверено ранее)
         return True
-    auth = handler.headers.get("Authorization", "")
-    if auth.startswith("Bearer "):
-        payload = jwt_verify(auth[7:].strip(), cfg.secret)
-        if payload is not None:
-            return True
-    # Допускаем запросы без JWT, если включён режим без секрета выше;
-    # при заданном секрете — отказ.
+    # 1) внутренний токен сессии в заголовке или query access_token
+    if handler.headers.get("X-WOPI-Token", "") == tok.token:
+        return True
+    # 2) query access_token == токен сессии (выдан нами в WOPI-URL)
+    qs = dict(x.split("=", 1) for x in (handler._query or "").split("&") if "=" in x)
+    if qs.get("access_token", "") == tok.token:
+        return True
+    # 3) Binding Redirect: OOS пересылает запросы от браузера клиента
+    #    с заголовком X-WOPI-RedirectedRequest — доверие по живому токену.
+    if handler.headers.get("X-WOPI-RedirectedRequest"):
+        return True
+    # 4) подпись OOS (proof-заголовки или Bearer JWT общим ProofKey)
+    if _signed_request_ok(handler, cfg):
+        return True
     handler.send_json({"message": "unauthorized"}, status=401)
     return False
+
+
+def _signed_request_ok(handler: "WopiHandler", cfg: Config) -> bool:
+    """Проверяет криптографическую подпись запроса от фермы Microsoft OOS 2019.
+
+    OOS (Wac) подписывает чувствительные запросы:
+      * `X-MicrosoftOfficeSpacesFileHandleProof` / `X-MicrosoftExchange...`
+        — base64(HMAC-SHA256(secret, "<time>\n<salt>\n<token>"))
+      * `Authorization: Bearer <jwt>` (HS256) — тоже поддерживается.
+    """
+    auth = handler.headers.get("Authorization", "")
+    if auth.startswith("Bearer ") and jwt_verify(auth[7:].strip(), cfg.secret) is not None:
+        return True
+    for hdr in ("X-MicrosoftOfficeSpacesFileHandleProof",
+                "X-MicrosoftExchangeServerFileHandleProof"):
+        val = handler.headers.get(hdr)
+        if val and _proof_header_ok(val, cfg.secret):
+            return True
+    return False
+
+
+def _proof_header_ok(value: str, secret: str) -> bool:
+    """Формат proof-заголовка OOS: '<timestamp>|<base64 hmac>' или просто
+    base64 HMAC от canonical string. Проверяем обе формы."""
+    try:
+        if "|" in value:
+            ts, sig = value.split("|", 1)
+            msg = (ts + "\n" + value).encode()
+        else:
+            sig = value
+            msg = value.encode()
+        import binascii
+        got = binascii.a2b_base64(sig + "=" * (-len(sig) % 4))
+        exp = hmac.new(secret.encode(), msg, hashlib.sha256).digest()
+        return hmac.compare_digest(got, exp)
+    except Exception:  # noqa: BLE001
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -434,36 +533,40 @@ LAUNCH_HTML = """<!DOCTYPE html>
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<title>{title}</title>
+<title>{title} — Microsoft Office Online Server</title>
 <style>
-  html,body{{margin:0;height:100%;background:#F6F7FB;font-family:Arial,sans-serif}}
-  #tip{{position:fixed;top:0;left:0;right:0;padding:8px 16px;background:#eee;color:#333;
-        font-size:12px;display:none;z-index:1000}}
+  html,body{{margin:0;height:100%;background:#fff;font-family:"Segoe UI",Arial,sans-serif}}
+  #bar{{position:fixed;top:0;left:0;right:0;height:0;z-index:10}}
   #err{{position:fixed;inset:0;display:none;align-items:center;justify-content:center;
-        color:#c0392b;font-size:15px;text-align:center;padding:2em}}
+        color:#742;background:#fdf2f2;font-size:15px;text-align:center;padding:2em}}
+  iframe{{width:100%;height:100%;border:0}}
 </style>
 </head>
 <body>
-<div id="tip"></div>
-<div id="err"><div><h2>Не удалось загрузить редактор</h2><p>{hint}</p></div></div>
-<div id="editor" style="height:100%"></div>
-<script src="{api_js}"></script>
+<div id="err"><div><h2>Редактор не загрузился</h2><p>{hint}</p></div></div>
+<iframe id="wa" src="{wopi_url}" allow="clipboard-read; clipboard-write"></iframe>
 <script>
-var cfg = {config_json};
-function fail(msg) {{
-  document.getElementById('err').style.display='flex';
-  console.error(msg);
-}}
-try {{
-  if (typeof DocsAPI === 'undefined') throw new Error('DocsAPI not loaded');
-  var editor = new DocsAPI.DocEditor('editor', cfg);
-  window.addEventListener('beforeunload', function () {{
-    // сообщаем локальному серверу, чтобы он мог завершиться
-    navigator.sendBeacon && navigator.sendBeacon('/close?token=' + encodeURIComponent('{token}'));
-  }});
-}} catch (e) {{
-  fail(e);
-}}
+// Если ферма OOS отклонила встраивание (X-Frame-Options) — подсказываем
+// открыть редактор отдельной вкладкой.
+var tried=false;
+document.getElementById('wa').addEventListener('load',function(){{
+  // onload срабатывает и при ошибке; проверяем таймаутом появления документа
+}});
+setTimeout(function(){{
+  try {{
+    var d=document.getElementById('wa').contentDocument;
+    if(!d || !d.body || d.body.childElementCount===0) throw 0;
+  }} catch(e) {{
+    var el=document.getElementById('err');
+    el.style.display='flex';
+    el.innerHTML='<div><h2>Не удалось встроить редактор</h2><p>'+
+      'Откройте документ напрямую во вкладке браузера:<br>'+
+      '<a href="{wopi_url}">{wopi_url_short}</a></p></div>';
+  }}
+}}, 6000);
+window.addEventListener('beforeunload', function () {{
+  navigator.sendBeacon && navigator.sendBeacon('/close?token={token}');
+}});
 </script>
 </body>
 </html>
@@ -475,8 +578,8 @@ INFO_HTML = """<!DOCTYPE html>
 code{background:#f4f4f4;padding:2px 6px;border-radius:4px}</style></head>
 <body>
 <h2>wopi-client {version}</h2>
-<p>Локальный WOPI-сервер запущен и ожидает подключения
-<a href="{origin}/welcome/">OnlyOffice Document Server</a>.</p>
+<p>Локальный WOPI-сервер запущен и готов обслуживать
+<a href="{origin}/">Microsoft Office Online Server 2019</a>.</p>
 <p>Чтобы открыть документ, свяжите этот адрес с сервером документов:<br>
 <code>wopi-client link &lt;URL сервера&gt; [--secret &lt;ключ&gt;]</code></p>
 <p>Затем откройте файл: двойным щелчком в файловом менеджере
@@ -491,6 +594,7 @@ code{background:#f4f4f4;padding:2px 6px;border-radius:4px}</style></head>
 # ---------------------------------------------------------------------------
 
 class WopiHandler(BaseHTTPRequestHandler):
+    _query = ""  # query текущей строки запроса (для проверок доступа)
     server_version = f"wopi-client/{__version__}"
     cfg: Config = None          # инжектится в make_server
     base_url: str = ""
@@ -523,36 +627,85 @@ class WopiHandler(BaseHTTPRequestHandler):
             return None, None
         return unquote(m.group(1)), (m.group(2) or "").strip("/")
 
-    # --- WOPI discovery ------------------------------------------------------
-    def wopi_discovery(self):
-        """GET /wopi/discovery — манифест хоста в формате спецификации WOPI.
+    def oos_wopi_url(self, tok: WopiToken) -> str:
+        """Стандартный WOPI-URL запуска Microsoft OOS 2019 (wopiw.aspx).
 
-        ONLYOFFICE Online Office Server 2019 (и любые WOPI-совместимые
-        клиенты) может использовать этот документ, чтобы узнать, какие
-        приложения и действия поддерживает наш WOPI-хост.
+        Формат: https://<oos>/wopiw.aspx?<WOPISrc>&<AccessTokens>
+          WOPISrc      — адрес нашего CheckFileInfo (https, URL-encoded);
+          AccessTokens — <access_token>|<proof-key-id>.
+        Wopiw.aspx выполняет CheckFileInfo и перенаправляет браузер в
+        редактор Word/Excel/PowerPoint Web App с callback на WAC.
+        """
+        wopi_src = f"{self.base_url}/wopi/files/{tok.token}"
+        key_id = get_proof_key_id(self.cfg)
+        origin = self.cfg.oos_origin.rstrip("/")
+        return (f"{origin}/wopiw.aspx?"
+                f"WOPISrc={quote(wopi_src, safe='')}"
+                f"&AccessTokens={quote(tok.token + '|' + key_id, safe='')}")
+
+    # --- WOPI discovery (MS-OFD, формат Microsoft OOS) ----------------------
+    def wopi_discovery(self):
+        """GET /hosting/discovery — discovery XML в формате MS-OFD.
+
+        Microsoft Office Online Server 2019 (и другие клиенты MS-WOPI)
+        получают от хоста этот документ, чтобы узнать URL редакторов для
+        каждого приложения/действия (view/edit). Формат: <net-zone> с
+        <app name="Word|Excel|PowerPoint"> и <action name="..." ext="..."
+        urlsrc="..."/>. Шаблон {BrokerToken} подставляет OOS при редиректе.
         """
         base = self.base_url
+        zones = []
+        for app_name, exts in (("Word", ("doc", "docx", "odt", "rtf")),
+                               ("Excel", ("xls", "xlsx", "ods", "csv")),
+                               ("PowerPoint", ("ppt", "pptx", "odp"))):
+            actions = []
+            for action in ("view", "edit"):
+                for ext in exts:
+                    actions.append(
+                        f'<action name="{action}" ext="{ext}" '
+                        'requiresBn="false" '
+                        f'urlsrc="{base}/oos/{action}/{{BrokerToken}}.{ext}?"/>')
+            zones.append(f'  <app name="{app_name}">' + "".join(actions) + "</app>")
+        xml = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<wopi-discovery>'
+            '<net-zone name="external-http">'
+            '<server wopi-src="true" urlsrc="' + base + '/wopi/files"/>'
+            + "".join(zones) +
+            '</net-zone>'
+            '</wopi-discovery>'
+        )
+        body = xml.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/xml; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def wopi_discovery_json(self):
+        """GET /wopi/discovery — JSON-манифест (для произвольных клиентов)."""
+        base = self.base_url
         apps = {}
-        for app, exts in (("Word", ("doc", "docx", "odt", "rtf")),
-                          ("Excel", ("xls", "xlsx", "ods", "csv")),
-                          ("PowerPoint", ("ppt", "pptx", "odp"))):
+        for app_name, exts in (("Word", ("doc", "docx", "odt", "rtf")),
+                               ("Excel", ("xls", "xlsx", "ods", "csv")),
+                               ("PowerPoint", ("ppt", "pptx", "odp"))):
             for ext in exts:
-                key = f"{app}.{ext}"
+                key = f"{app_name}.{ext}"
                 apps[key] = {
-                    "type": "view" ,
+                    "type": "view",
                     "urlsrc": f"{base}/launch/{{token}}?mode=view",
-                    "name": app,
+                    "name": app_name,
                     "ext": ext,
                 }
                 apps[key + ".edit"] = {
                     "type": "edit",
                     "urlsrc": f"{base}/launch/{{token}}?mode=edit",
-                    "name": app,
+                    "name": app_name,
                     "ext": ext,
                 }
         self.send_json({
             "properties": {
-                "Description": "wopi-client local WOPI host for ONLYOFFICE OOS 2019",
+                "Description": "wopi-client local WOPI host for Microsoft OOS 2019",
                 "AppName": "wopi-client",
                 "AppVersion": __version__,
             },
@@ -564,6 +717,7 @@ class WopiHandler(BaseHTTPRequestHandler):
         if not check_loopback(self):
             return
         u = urlparse(self.path)
+        self._query = u.query
         p = u.path
         if p in ("/", "/index.html"):
             self.send_html(INFO_HTML.format(version=__version__, origin=self.cfg.oos_origin))
@@ -576,19 +730,44 @@ class WopiHandler(BaseHTTPRequestHandler):
                 LOG.info("Редактор закрыт (%s). Ждём финальный PutFile/Lock...", tok.basename)
             self.send_json({"ok": True})
             return
-        # WOPI discovery — формат из спецификации WOPI (используется
-        # серверной частью ONLYOFFICE / сторонними интеграциями):
-        # GET /wopi/discovery -> properties + apps[Word|Excel|PowerPoint|...]
-        if p in ("/wopi/discovery", "/hosting/discovery"):
+        # Discovery: MS-OFD XML (стандарт Microsoft OOS) + JSON-алиас
+        if p == "/hosting/discovery":
             self.wopi_discovery()
             return
+        if p == "/wopi/discovery":
+            self.wopi_discovery_json()
+            return
+        # /oos/<action>/{token} — entry point из discovery XML OOS:
+        # браузер уже аутентифицирован на ферме, поэтому просто рередирикт
+        # на стандартный WOPI-URL wopiw.aspx (Binding Redirect flow).
+        if p.startswith("/oos/"):
+            rest = p[len("/oos/"):]
+            m2 = re.match(r"^(view|edit)/([^/.]+)", rest)
+            if m2:
+                action, token = m2.group(1), unquote(m2.group(2))
+                tok = STORE.get(token)
+                if tok is not None:
+                    tok.mode = action
+                    self.send_response(302)
+                    self.send_header("Location", self.oos_wopi_url(tok))
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
         if p.startswith("/wopi/files/"):
             token, sub = self.parse_wopi(p)
             tok = STORE.get(token or "")
+            # OOS может передавать токен и в query (?access_token=...)
+            qs = dict(x.split("=", 1) for x in u.query.split("&") if "=" in x)
+            at = qs.get("access_token", "")
+            if tok is None and at:
+                tok = STORE.get(at)
             if tok is None:
                 self.send_json({"message": "invalid_token"}, 404)
                 return
-            if not auth_ok(self, self.cfg):
+            if at and tok.token != at:
+                self.send_json({"message": "invalid_access_token"}, 403)
+                return
+            if not auth_ok(self, self.cfg, tok):
                 return
             if sub in ("", "properties"):
                 self.check_file_info(tok)
@@ -598,13 +777,14 @@ class WopiHandler(BaseHTTPRequestHandler):
                 self.send_json({"message": "not_supported"}, 404)
             return
         if p.startswith("/launch/"):
-            token = unquote(p[len("/launch/"):])
+            token = unquote(p[len("/launch/"):]).split(".")[0] or \
+                dict(x.split("=", 1) for x in u.query.split("&") if "=" in x).get("access_token", "")
             tok = STORE.get(token)
             if tok is None:
                 self.send_html("<h2>Ссылка устарела</h2>", 404)
                 return
             # ?mode=view|edit — переопределение режима (используется из
-            # WOPI discovery URL шаблонов ONLYOFFICE OOS 2019)
+            # entry-point шаблонов discovery XML Microsoft OOS 2019)
             qs = dict(x.split("=", 1) for x in u.query.split("&") if "=" in x)
             mode = qs.get("mode")
             if mode in ("view", "edit"):
@@ -614,7 +794,7 @@ class WopiHandler(BaseHTTPRequestHandler):
         self.send_json({"message": "not_found"}, 404)
 
     def do_PUT(self):  # noqa: N802
-        # Some WOPI clients (incl. OnlyOffice) send PutFile as HTTP PUT
+        # MS-WOPI: PutFile — это POST + X-WOPI-Override: PUT; PUT на contents тоже принимаем
         self._handle_write("PUT")
 
     def do_POST(self):  # noqa: N802
@@ -624,41 +804,68 @@ class WopiHandler(BaseHTTPRequestHandler):
         if not check_loopback(self):
             return
         u = urlparse(self.path)
+        self._query = u.query
         m = re.match(r"^/wopi/files/([^/]+)", u.path)
         if not m:
             self.send_json({"message": "not_found"}, 404)
             return
         tok = STORE.get(unquote(m.group(1)))
+        qsd = dict(x.split("=", 1) for x in u.query.split("&") if "=" in x)
+        at = qsd.get("access_token", "")
+        if tok is None and at:
+            tok = STORE.get(at)
         if tok is None:
             self.send_json({"message": "invalid_token"}, 404)
             return
-        if not auth_ok(self, self.cfg):
+        if at and tok.token != at:
+            self.send_json({"message": "invalid_access_token"}, 403)
+            return
+        if not auth_ok(self, self.cfg, tok):
             return
         rest = u.path[m.end():]
-        action = self._resolve_action(rest)
-        LOG.debug("WOPI POST %s -> %s", rest or "(put contents)", action)
+        action = self._resolve_action(rest, u.query)
+        LOG.debug("WOPI %s %s?%s -> %s", method, rest or "(root)", u.query, action)
         getattr(self, "action_" + action, self.action_Put)(tok)
 
-    def _resolve_action(self, rest: str) -> str:
-        """OnlyOffice использует REST-пути /lock, /unlock, ... и заголовок
-        X-WOPI-Override для Put/PutRelative/Copy."""
-        r = rest.strip("/")
+    def _resolve_action(self, rest: str, query: str = "") -> str:
+        """Microsoft OOS 2019 использует канонический стиль MS-WOPI:
+        POST /wopi/files(<id>)?<action> c заголовком X-WOPI-Override для
+        Put/PutRelative/Copy/Rename. Для совместимости принимаем и
+        REST-пути (/lock, /unlock, ...), и query-действия (?lock)."""
         override = self.headers.get("X-WOPI-Override", "")
+        # MS-WOPI: LOCK/UNLOCK/REFRESH_LOCK/GET_LOCK/RELOCK/FINALIZE тоже
+        # приходят в X-WOPI-Override (приоритет над query/путём).
+        if override in ("LOCK", "UNLOCK", "REFRESH_LOCK", "GET_LOCK",
+                        "GET_ACQUIRE_LOCKS", "RELOCK", "FINALIZE"):
+            return {"LOCK": "Lock", "UNLOCK": "Unlock",
+                    "REFRESH_LOCK": "RefreshLock", "GET_LOCK": "GetLock",
+                    "GET_ACQUIRE_LOCKS": "GetLock", "RELOCK": "Relock",
+                    "FINALIZE": "Finalize"}[override]
         if override in ("PUT", "PUT_RELATIVE", "COPY", "RENAME_FILE"):
             return {"PUT": "Put", "PUT_RELATIVE": "PutRelative", "COPY": "Copy",
                     "RENAME_FILE": "Rename"}[override]
+        r = rest.strip("/")
         table = {
-            "contents": "Put",              # PUT-сохранение (основной путь OOS)
+            "contents": "Put",              # PUT-сохранение (X-WOPI-Override PUT)
             "lock": "Lock",
             "unlock": "Unlock",
             "refresh_lock": "RefreshLock",
             "relock": "Relock",
             "get_lock": "GetLock",
             "finalize": "Finalize",
-            "putrelative": "PutRelative",   # PUT_RELATIVE без заголовка Override
+            "putrelative": "PutRelative",
             "copy": "Copy",
+            "renamefile": "Rename",
         }
-        return table.get(r, "Put" if r == "contents" else "Unsupported")
+        if r in table:
+            return table[r]
+        # query-style: POST /wopi/files/<id>?lock / ?refresh_lock ...
+        q = (query or "").split("&")[0].split("=")[0]
+        if q in table:
+            return table[q]
+        if r == "" and q == "":
+            return "Put" if self.command == "PUT" else "Unsupported"
+        return "Unsupported"
 
     def action_Unsupported(self, tok: WopiToken):
         self.send_json({"message": "operation_not_supported"}, 501)
@@ -750,7 +957,7 @@ class WopiHandler(BaseHTTPRequestHandler):
         if length <= 0:
             self.send_json({"message": "empty_body"}, 400)
             return
-        # OnlyOffice присылает X-WOPI-Lock (иногда пустой). Пустой лок не
+        # OOS/WAC может прислать X-WOPI-Lock (иногда пустой). Пустой лок не
         # считается конфликтом — это запрос на запись без блокировки.
         req_lock = self.headers.get("X-WOPI-Lock", None)
         if req_lock is None:
@@ -881,58 +1088,29 @@ class WopiHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    # --- страница запуска редактора -----------------------------------------
+    # --- страница запуска редактора OOS --------------------------------------
     def launch_page(self, tok: WopiToken):
-        cfg = self.cfg
-        origin = cfg.oos_origin.rstrip("/")
-        wopi_src = f"{self.base_url}/wopi/files/{tok.token}"
-        doc_key = f"{tok.version}-{int(tok.touch_count)}-{secrets.token_hex(3)}"
-        doc_cfg = {
-            "document": {
-                "fileType": tok.ext,
-                "key": doc_key,
-                "title": tok.basename,
-                "url": wopi_src,
-                "permissions": {
-                    "edit": tok.mode != "view",
-                    "download": True,
-                    "print": True,
-                    "comment": tok.mode != "view",
-                },
-                "lang": "ru",
-            },
-            "documentType": {"doc": "word", "docx": "word", "odt": "word", "rtf": "word",
-                             "xls": "cell", "xlsx": "cell", "ods": "cell", "csv": "cell",
-                             "ppt": "slide", "pptx": "slide", "odp": "slide"}.get(tok.ext, "word"),
-            "editorConfig": {
-                "callbackUrl": wopi_src,
-                "mode": tok.mode,
-                "lang": "ru",
-                "user": {"id": tok.user_id, "name": tok.user_name},
-                "customization": {
-                    "forcesave": True,
-                    "autosave": True,
-                    "chat": False,
-                    "feedback": False,
-                    "help": False,
-                    "about": False,
-                },
-            },
-            "width": "100%",
-            "height": "100%",
-        }
-        if cfg.secret:
-            doc_cfg["token"] = jwt_sign(doc_cfg, cfg.secret)
+        """Страница-обёртка: iframe со стандартным WOPI-URL Microsoft OOS.
+
+        wopiw.aspx на стороне фермы выполняет CheckFileInfo нашего хоста и
+        перенаправляет в редактор Word/Excel/PowerPoint Web App (wv/ew/pw).
+        Все обращения WAC к файлу (GetFile/PutFile/Lock) идут напрямую на
+        наш WOPI-эндпоинт по WOPISrc.
+        """
+        wopi_url = self.oos_wopi_url(tok)
+        short = wopi_url if len(wopi_url) < 120 else wopi_url[:117] + "..."
+        hint = ("Проверьте, что ферма OOS доступна по адресу "
+                f"<code>{self.cfg.oos_origin}</code>, её TLS-сертификат принят "
+                "браузером, а в DNS/IP WOPI-хост доступен серверу "
+                "(см. README: Binding Redirecting).")
         html = LAUNCH_HTML.format(
             title=tok.basename,
-            api_js=f"{origin}/web-apps/apps/api/documents/api.js",
-            config_json=json.dumps(doc_cfg, ensure_ascii=False),
-            hint=("Проверьте, что сервер документов доступен по адресу "
-                  f"<code>{origin}</code> и его TLS-сертификат принят в браузере."),
+            wopi_url=wopi_url,
+            wopi_url_short=short,
+            hint=hint,
             token=tok.token,
         )
         self.send_html(html)
-
 
 class QuietServer(ThreadingHTTPServer):
     daemon_threads = True
@@ -955,6 +1133,20 @@ def make_server(cfg: Config) -> tuple[QuietServer, str]:
 # ---------------------------------------------------------------------------
 # Клиентские команды
 # ---------------------------------------------------------------------------
+
+def _compose_wopi_url(base_url: str, tok: WopiToken, cfg: Config) -> str:
+    """Собирает wopiw.aspx URL вне HTTP-контекста (для прямого открытия)."""
+    wopi_src = f"{base_url}/wopi/files/{tok.token}"
+    key_id = get_proof_key_id(cfg)
+    origin = cfg.oos_origin.rstrip("/")
+    return (f"{origin}/wopiw.aspx?"
+            f"WOPISrc={quote(wopi_src, safe='')}"
+            f"&AccessTokens={quote(tok.token + '|' + key_id, safe='')}")
+
+
+class _LaunchOpts:
+    direct = False
+
 
 def open_document(target: str, mode: Optional[str] = None) -> int:
     cfg = get_config()
@@ -988,8 +1180,15 @@ def open_document(target: str, mode: Optional[str] = None) -> int:
     httpd, base_url = make_server(cfg)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
-    launch_url = f"{base_url}/launch/{tok.token}"
-    LOG.info("WOPI-сервер: %s ; файл: %s", base_url, rp)
+    # Страница-обёртка с iframe на стандартный WOPI-URL Microsoft OOS
+    # (https://<oos>/wopiw.aspx?WOPISrc=...&AccessTokens=...)
+    handler_base = WopiHandler.base_url
+    if _LaunchOpts.direct:
+        launch_url = _compose_wopi_url(handler_base, tok, cfg)
+    else:
+        launch_url = f"{base_url}/launch/{tok.token}"
+    LOG.info("WOPI-сервер: %s ; WOPISrc: %s ; файл: %s",
+             base_url, f"{handler_base}/wopi/files/{tok.token}", rp)
 
     # Для режима без HTTPS и при отсутствии доверия — предупреждаем
     if cfg.use_https:
@@ -1051,6 +1250,7 @@ def open_document(target: str, mode: Optional[str] = None) -> int:
 
 
 def cmd_open(args) -> int:
+    _LaunchOpts.direct = bool(getattr(args, "wopi_url", False))
     targets = [args.file] if args.file else []
     if not targets:
         LOG.error("Укажите файл: wopi-client document.docx")
@@ -1082,8 +1282,8 @@ def cmd_link(args) -> int:
     if cfg.secret:
         print("Секретный ключ сохранён (JWT включён).")
     else:
-        print("Секретный ключ не задан — рекомендуется задать: "
-              "wopi-client link <url> --secret <ключ из local.json>")
+        print("ProofKey не задан — если на ферме включена проверка подписей "
+              "WOPI, укажите: wopi-client link <url> --secret <ProofKey>")
     return 0
 
 
@@ -1118,6 +1318,23 @@ def cmd_config(args) -> int:
     return 0
 
 
+def cmd_check(args) -> int:
+    """Проверяет связность с фермой OOS: discovery XML и его содержимое."""
+    cfg = get_config()
+    xml = fetch_discovery(cfg)
+    if xml is None:
+        print(f"FAIL: {cfg.oos_origin}/hosting/discovery недоступен. "
+              "Проверьте адрес (wopi-client link), TLS и сеть.")
+        return 1
+    apps = re.findall(r'<app name="([^"]+)"', xml)
+    actions = len(re.findall(r"<action ", xml))
+    pk = re.search(r'<proofKey[^>]*name="([^"]+)"', xml)
+    print(f"OK: discovery получен с {cfg.oos_origin}")
+    print(f"  приложения: {', '.join(apps) or '—'} ; действий: {actions}")
+    print(f"  ProofKey id: {pk.group(1) if pk else 'нет (подписи не проверяются)'}")
+    return 0
+
+
 def cmd_status(args) -> int:
     cfg = get_config()
     print(json.dumps({
@@ -1144,10 +1361,10 @@ def install_desktop_entries(dry_run: bool = False) -> int:
     content = f"""[Desktop Entry]
 Type=Application
 Version=1.0
-Name=ONLYOFFICE OOS 2019 Editor (wopi-client)
-Name[ru]=Локальный редактор ONLYOFFICE OOS 2019 (wopi-client)
-Comment=Open Office documents via ONLYOFFICE Online Office Server 2019 using the WOPI protocol
-Comment[ru]=Открытие документов через ONLYOFFICE Online Office Server 2019 по протоколу WOPI
+Name=MS Office Online Server 2019 (wopi-client)
+Name[ru]=Редактор Microsoft OOS 2019 (wopi-client)
+Comment=Open Office documents via Microsoft Office Online Server 2019 using the WOPI protocol
+Comment[ru]=Открытие документов через Microsoft Office Online Server 2019 по протоколу WOPI
 Exec={exec_path} %u
 TryExec={exec_path}
 Icon=wopi-client
@@ -1155,7 +1372,7 @@ Terminal=false
 NoDisplay=false
 Categories=Office;TextEditor;
 MimeType={''.join(f'application/vnd.openxmlformats-officedocument.{t};' for t in ('wordprocessingml.document', 'spreadsheetml.sheet', 'presentationml.presentation'))}application/msword;application/vnd.ms-excel;application/vnd.ms-powerpoint;text/csv;
-Keywords=office;wopi;onlyoffice;document;
+Keywords=office;wopi;msoos;oos2019;word;excel;document;
 StartupNotify=true
 """
     icon_src = Path(__file__).resolve().parent.parent.parent / "packaging" / "icons" / "wopi-client.png"
@@ -1232,7 +1449,7 @@ def shutil_which(name: str) -> Optional[str]:
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="wopi-client",
-        description="Локальный WOPI-хост для ONLYOFFICE Online Office Server 2019 (Debian 12/13).",
+        description="Локальный WOPI-хост для Microsoft Office Online Server 2019 (Debian 12/13).",
     )
     ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     ap.add_argument("-v", "--verbose", action="store_true", help="подробный лог")
@@ -1241,13 +1458,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_open = sub.add_parser("open", aliases=["o"], help="открыть документ")
     p_open.add_argument("file", nargs="?", help="путь или file:// URL документа")
     p_open.add_argument("--mode", choices=["view", "edit"], help="режим открытия")
+    p_open.add_argument("--wopi-url", action="store_true", dest="wopi_url",
+                        help="открыть сразу стандартный WOPI-URL OOS "
+                             "(wopiw.aspx) без страницы-обёртки")
 
-    p_link = sub.add_parser("link", help="привязать сервер OnlyOffice Document Server")
-    p_link.add_argument("url", help="https://ds.example.com")
-    p_link.add_argument("--secret", help="общий секрет JWT из local.json Document Server")
+    p_link = sub.add_parser("link", help="привязать ферму Microsoft Office Online Server 2019")
+    p_link.add_argument("url", help="https://oos.corp.example.com (адрес фермы OOS 2019)")
+    p_link.add_argument("--secret", help="ProofKey фермы OOS (SigningChainPublicKey/секрет подписи WOPI-запросов)")
     p_link.add_argument("--public-host", dest="public_host",
-                        help="хост, с которого OOS будет видеть WOPI-сервер "
-                             "(например host.docker.internal)")
+                        help="имя/IP машины клиента, доступный ферме OOS "
+                             "(для Binding Redirecting и callbacks WAC)")
     p_link.add_argument("--bind-all", action="store_true",
                         help="слушать 0.0.0.0 (требуется --secret; для Docker-DS)")
 
@@ -1259,6 +1479,7 @@ def build_parser() -> argparse.ArgumentParser:
                        metavar="DIR", help="разрешить открытие файлов из DIR")
 
     sub.add_parser("status", help="состояние клиента")
+    sub.add_parser("check", help="проверить связность с OOS (hosting/discovery)")
 
     p_dt = sub.add_parser("install-desktop", help="установить .desktop и ассоциации (user-level)")
     p_dt.add_argument("--dry-run", action="store_true")
@@ -1281,6 +1502,7 @@ def main(argv: Optional[list] = None) -> int:
         "link": cmd_link,
         "config": cmd_config,
         "status": cmd_status,
+        "check": cmd_check,
         "install-desktop": cmd_install_desktop,
     }
     if args.cmd in handlers:

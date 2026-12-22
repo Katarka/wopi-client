@@ -30,7 +30,7 @@ def make_icon(path: Path) -> None:
                 if dx >= rad or dy >= rad or (rad - dx) ** 2 + (rad - dy) ** 2 <= rad * rad:
                     setpx(x, y, *color)
 
-    # фон-скруглённый квадрат (бренд OnlyOffice-синий)
+    # фон-скруглённый квадрат (фирменный синий Microsoft Office)
     round_rect(8, 8, 248, 248, 48, (0, 105, 178, 255))
     # документ
     round_rect(64, 40, 192, 216, 12, (255, 255, 255, 255))
