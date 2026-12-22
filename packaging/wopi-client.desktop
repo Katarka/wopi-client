@@ -1,18 +1,18 @@
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=OnlyOffice WOPI Editor
-Name[ru]=Редактор OnlyOffice (WOPI)
+Name=ONLYOFFICE OOS 2019 Editor (WOPI)
+Name[ru]=Редактор ONLYOFFICE OOS 2019 (WOPI)
 GenericName=Office document editor
 GenericName[ru]=Редактор офисных документов
-Comment=Open docx/xlsx/pptx in the browser via OnlyOffice Document Server (WOPI)
-Comment[ru]=Открытие docx/xlsx/pptx в браузере через OnlyOffice Document Server (WOPI)
+Comment=Open docx/xlsx/pptx in the browser via ONLYOFFICE Online Office Server 2019 (WOPI)
+Comment[ru]=Открытие docx/xlsx/pptx в браузере через ONLYOFFICE Online Office Server 2019 (WOPI)
 Exec=/usr/bin/wopi-client %u
 TryExec=/usr/bin/wopi-client
 Icon=wopi-client
 Terminal=false
 NoDisplay=false
 Categories=Office;TextEditor;Spreadsheet;Presentation;
-Keywords=office;wopi;onlyoffice;document;docx;xlsx;pptx;
+Keywords=office;wopi;onlyoffice;oos2019;document;docx;xlsx;pptx;
 StartupNotify=true
 MimeType=application/msword;application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/vnd.ms-excel;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.ms-powerpoint;application/vnd.openxmlformats-officedocument.presentationml.presentation;text/csv;application/rtf;application/vnd.oasis.opendocument.text;application/vnd.oasis.opendocument.spreadsheet;application/vnd.oasis.opendocument.presentation;

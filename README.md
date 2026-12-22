@@ -1,7 +1,7 @@
 # wopi-client
 
 Клиент-приложение для **Debian 12 (bookworm)** и **Debian 13 (trixie)**, которое
-открывает документы **docx / xlsx / pptx** в браузере через **OnlyOffice Online
+открывает документы **docx / xlsx / pptx** в браузере через **ONLYOFFICE Online
 Office Server 2019**, выступая при этом **стороной WOPI (WOPI host)**.
 
 ## Как это работает
@@ -11,7 +11,7 @@ Office Server 2019**, выступая при этом **стороной WOPI (
         │  (MIME-ассоциация → Exec=wopi-client %u)
         ▼
  ┌────────────────────────────┐          ┌───────────────────────────────┐
- │ wopi-client (на рабочей    │          │ Online Office Server 2019     │
+ │ wopi-client (на рабочей    │          │ ONLYOFFICE OOS 2019         │
  │ станции, Debian 12/13)     │          │ (Document Server)             │
  │                            │          │                               │
  │ 1. поднимает WOPI-сервер на│◄─GET/PUT─│ 2. скачивает файл GetFile,   │
@@ -27,7 +27,9 @@ Office Server 2019**, выступая при этом **стороной WOPI (
 * Приложение реализует WOPI-протокол локально (только стандартная библиотека
   Python 3, зависимостей в runtime нет): `CheckFileInfo`, `GetFile`, `PutFile`,
   `Lock`/`Unlock`/`RefreshLock`/`Relock`/`GetLock`, `Finalize`, `PutRelative`,
-  `Copy`, `Rename`.
+  `Copy`, `Rename`, а также **WOPI discovery** (`GET /wopi/discovery`) —
+  манифест хоста в формате спецификации WOPI, который использует серверная
+  часть ONLYOFFICE для сопоставления форматов и действий view/edit.
 * Для запуска редактора открывается страница, подключающая
   `<OOS>/web-apps/apps/api/documents/api.js` и создающая объект
   `DocsAPI.DocEditor`, где `document.url` и `callbackUrl` указывают на локальный

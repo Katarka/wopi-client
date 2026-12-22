@@ -1,19 +1,35 @@
 #!/usr/bin/env python3
-"""wopi-client — локальный WOPI-сервер для OnlyOffice Desktop Editors.
+"""wopi-client — локальный WOPI-хост (клиентское приложение) для
+ONLYOFFICE Online Office Server 2019.
 
-Приложение устанавливается на Debian 12/13 и ассоциируется с форматами
-MS Office (docx/xlsx/pptx и др.). При открытии документа оно:
+Архитектура интеграции (проверенная схема ONLYOFFICE «WOPI integration»,
+документация OOS 2019 / Document Server v7.x, раздел "WOPI"):
 
-  1. Поднимает временный HTTP-сервер на localhost, реализующий протокол
-     WOPI (CheckFileInfo / GetFile / PutFile) для одного файла.
-  2. Генерирует self-signed сертификат (если включён HTTPS — режим по
-     умолчанию, как требует интеграция с OnlyOffice Document Server).
-  3. Открывает в браузере ссылку вида
-         https://<oos-host>/web-apps/apps/api/documents/api.js?document=<wopi-url>
-     где <wopi-url> — это URL страницы Launch, на которой размещается
-     объект DocsAPI.DocEditor с токеном и callback-адресами WOPI.
-  4. Online Office Server 2019 скачивает файл через GetFile и сохраняет
-     изменения через PutFile.
+  - Приложение устанавливается на клиентскую машину (Debian 12/13) и
+    ассоциируется с форматами MS Office (doc/docx/xls/xlsx/ppt/pptx...).
+  - При открытии файла приложение поднимает локальный **WOPI-сервер**
+    (он же WOPI host / discovery URL):
+        GET  /wopi/files/<id>            -> CheckFileInfo
+        GET  /wopi/files/<id>/contents   -> GetFile
+        POST /wopi/files/<id>/lock|unlock|refresh_lock|...  -> Lock API
+        PUT  /wopi/files/<id>/contents   -> PutFile (+ X-WOPI-Override)
+        GET  /wopi/discovery             -> список приложений (view/edit URLs)
+  - В браузере открывается страница запуска, на которой подключается
+        https://<oos>/web-apps/apps/api/documents/api.js
+    и создаётся DocsAPI.DocEditor с document.url = <wopi-src>,
+    editorConfig.callbackUrl = <wopi-src>.
+  - Online Office Server 2019 (Document Server) сам обращается к нашему
+    WOPI-хосту: делает CheckFileInfo, скачивает файл (GetFile), блокирует
+    его (Lock) и сохраняет изменения (PutFile). Проверка запросов — JWT
+    (`Authorization: Bearer`) общим секретом OOS, как предписано
+    интеграцией WOPI в ONLYOFFICE.
+
+Важно для OOS 2019:
+  * На сервере должен быть включён WOPI (см. scripts/setup-oos.sh) и
+    `allowPrivateIPAddress`, если хост доступен с приватного адреса.
+  * Если Document Server работает в Docker, укажите public_host=
+    host.docker.internal и bind_all (или используйте ssh-туннель), иначе
+    контейнер не достучится до localhost клиента.
 
 Запуск из CLI (ассоциации freedesktop): wopi-client %u | wopi-client %f
 """
@@ -507,6 +523,42 @@ class WopiHandler(BaseHTTPRequestHandler):
             return None, None
         return unquote(m.group(1)), (m.group(2) or "").strip("/")
 
+    # --- WOPI discovery ------------------------------------------------------
+    def wopi_discovery(self):
+        """GET /wopi/discovery — манифест хоста в формате спецификации WOPI.
+
+        ONLYOFFICE Online Office Server 2019 (и любые WOPI-совместимые
+        клиенты) может использовать этот документ, чтобы узнать, какие
+        приложения и действия поддерживает наш WOPI-хост.
+        """
+        base = self.base_url
+        apps = {}
+        for app, exts in (("Word", ("doc", "docx", "odt", "rtf")),
+                          ("Excel", ("xls", "xlsx", "ods", "csv")),
+                          ("PowerPoint", ("ppt", "pptx", "odp"))):
+            for ext in exts:
+                key = f"{app}.{ext}"
+                apps[key] = {
+                    "type": "view" ,
+                    "urlsrc": f"{base}/launch/{{token}}?mode=view",
+                    "name": app,
+                    "ext": ext,
+                }
+                apps[key + ".edit"] = {
+                    "type": "edit",
+                    "urlsrc": f"{base}/launch/{{token}}?mode=edit",
+                    "name": app,
+                    "ext": ext,
+                }
+        self.send_json({
+            "properties": {
+                "Description": "wopi-client local WOPI host for ONLYOFFICE OOS 2019",
+                "AppName": "wopi-client",
+                "AppVersion": __version__,
+            },
+            "apps": apps,
+        })
+
     # --- routing -----------------------------------------------------------
     def do_GET(self):  # noqa: N802
         if not check_loopback(self):
@@ -523,6 +575,12 @@ class WopiHandler(BaseHTTPRequestHandler):
                 tok.editor_closed = time.time()
                 LOG.info("Редактор закрыт (%s). Ждём финальный PutFile/Lock...", tok.basename)
             self.send_json({"ok": True})
+            return
+        # WOPI discovery — формат из спецификации WOPI (используется
+        # серверной частью ONLYOFFICE / сторонними интеграциями):
+        # GET /wopi/discovery -> properties + apps[Word|Excel|PowerPoint|...]
+        if p in ("/wopi/discovery", "/hosting/discovery"):
+            self.wopi_discovery()
             return
         if p.startswith("/wopi/files/"):
             token, sub = self.parse_wopi(p)
@@ -545,6 +603,12 @@ class WopiHandler(BaseHTTPRequestHandler):
             if tok is None:
                 self.send_html("<h2>Ссылка устарела</h2>", 404)
                 return
+            # ?mode=view|edit — переопределение режима (используется из
+            # WOPI discovery URL шаблонов ONLYOFFICE OOS 2019)
+            qs = dict(x.split("=", 1) for x in u.query.split("&") if "=" in x)
+            mode = qs.get("mode")
+            if mode in ("view", "edit"):
+                tok.mode = mode
             self.launch_page(tok)
             return
         self.send_json({"message": "not_found"}, 404)
@@ -1080,10 +1144,10 @@ def install_desktop_entries(dry_run: bool = False) -> int:
     content = f"""[Desktop Entry]
 Type=Application
 Version=1.0
-Name=OnlyOffice Local Editor (wopi-client)
-Name[ru]=Локальный редактор OnlyOffice (wopi-client)
-Comment=Open Office documents via OnlyOffice Document Server using the WOPI protocol
-Comment[ru]=Открытие документов через OnlyOffice Document Server по протоколу WOPI
+Name=ONLYOFFICE OOS 2019 Editor (wopi-client)
+Name[ru]=Локальный редактор ONLYOFFICE OOS 2019 (wopi-client)
+Comment=Open Office documents via ONLYOFFICE Online Office Server 2019 using the WOPI protocol
+Comment[ru]=Открытие документов через ONLYOFFICE Online Office Server 2019 по протоколу WOPI
 Exec={exec_path} %u
 TryExec={exec_path}
 Icon=wopi-client
@@ -1168,7 +1232,7 @@ def shutil_which(name: str) -> Optional[str]:
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="wopi-client",
-        description="Локальный WOPI-сервер для OnlyOffice Desktop/Document Server (Debian 12/13).",
+        description="Локальный WOPI-хост для ONLYOFFICE Online Office Server 2019 (Debian 12/13).",
     )
     ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     ap.add_argument("-v", "--verbose", action="store_true", help="подробный лог")

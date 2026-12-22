@@ -197,6 +197,31 @@ class WopiProtocolTest(unittest.TestCase):
         rc = app.open_document(str(outside))
         self.assertEqual(rc, 2)
 
+    def test_11_discovery_manifest(self):
+        """WOPI discovery для ONLYOFFICE OOS 2019: манифест приложений."""
+        status, _, body = self.req("/wopi/discovery")
+        self.assertEqual(status, 200)
+        doc = json.loads(body)
+        apps = doc["apps"]
+        self.assertIn("Word.docx", apps)
+        self.assertIn("Excel.xlsx", apps)
+        self.assertIn("PowerPoint.pptx", apps)
+        self.assertEqual(apps["Word.docx"]["type"], "view")
+        self.assertEqual(apps["Word.docx.edit"]["type"], "edit")
+        self.assertIn("/launch/{token}", apps["Word.docx"]["urlsrc"])
+        self.assertEqual(doc["properties"]["AppName"], "wopi-client")
+
+    def test_12_launch_mode_override(self):
+        """/launch/<token>?mode=view переключает режим (из URL шаблонов discovery)."""
+        tok = app.STORE.get(self.token)
+        old = tok.mode
+        try:
+            status, _, body = self.req(f"/launch/{self.token}?mode=view")
+            self.assertEqual(status, 200)
+            self.assertEqual(tok.mode, "view")
+        finally:
+            tok.mode = old
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

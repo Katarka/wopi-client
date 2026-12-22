@@ -22,11 +22,12 @@ Recommends:
  libnotify-bin,
 Suggests:
  onlyoffice-documentserver (>= 7.0),
-Description: локальный WOPI-сервер для OnlyOffice Online Office Server
+Description: Локальный WOPI-хост для ONLYOFFICE Online Office Server 2019
  Приложение-клиент для рабочих станций под управлением Debian 12/13,
  реализующее сторону WOPI host на localhost. При открытии документов
  docx/xlsx/pptx оно поднимает временный HTTPS-сервер на 127.0.0.1,
  отдаёт файл по протоколу WOPI (CheckFileInfo/GetFile/PutFile/Lock)
  и открывает в браузере редактор OnlyOffice Document Server
- (Online Office Server 2019). Пакет ассоциируется с форматами MS Office
+ (ONLYOFFICE Online Office Server 2019 / Document Server). Пакет
+ ассоциируется с форматами MS Office
  "из коробки" через системный .desktop-файл и MIME-ассоциации.
