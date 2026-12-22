@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+debian/wopi-client/
+debian/files
+debian/*.debhelper*
+debian/*.substvars
+obj-*/
+*.deb
+*.buildinfo
+*.changes

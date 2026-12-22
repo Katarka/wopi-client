@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=wopi-client session helper
+Comment=wopi-client: проверка ассоциаций и первичная настройка при входе в сессию
+Exec=/usr/share/wopi-client/session-start.sh
+Icon=wopi-client
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-Phase=Applications
+X-KDE-autostart-phase=2

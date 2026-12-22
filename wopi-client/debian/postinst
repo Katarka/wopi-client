@@ -1,0 +1,41 @@
+#!/bin/sh
+# postinst — делаем wopi-client ассоциированным редактором MS Office по умолчанию
+set -e
+
+case "$1" in
+    configure)
+        # Обновляем базы desktop-файлов и MIME
+        if command -v update-desktop-database >/dev/null 2>&1; then
+            update-desktop-database /usr/share/applications || true
+        fi
+        if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+            gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+        fi
+        if command -v update-mime-database >/dev/null 2>&1; then
+            update-mime-database /usr/share/mime || true
+        fi
+
+        # Системные ассоциации по умолчанию (применяются ко всем пользователям,
+        # если у пользователя нет собственного mimeapps.list с другим выбором).
+        DEFS=/usr/share/applications/defaults.list
+        for mime in \
+            application/msword \
+            application/vnd.openxmlformats-officedocument.wordprocessingml.document \
+            application/vnd.ms-excel \
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet \
+            application/vnd.ms-powerpoint \
+            application/vnd.openxmlformats-officedocument.presentationml.presentation \
+            text/csv \
+            application/rtf ; do
+            if [ -f "$DEFS" ] && grep -q "^${mime}=" "$DEFS"; then
+                sed -i "s|^${mime}=.*|${mime}=wopi-client.desktop|" "$DEFS"
+            else
+                printf '%s=wopi-client.desktop\n' "$mime" >> "$DEFS"
+            fi
+        done
+        # гарантируем наличие секции
+        grep -q '^\[Default Applications\]' "$DEFS" || sed -i '1i [Default Applications]' "$DEFS"
+        ;;
+esac
+
+exit 0

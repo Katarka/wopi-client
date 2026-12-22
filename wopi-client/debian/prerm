@@ -1,0 +1,19 @@
+#!/bin/sh
+# prerm — снимаем ассоциации по умолчанию при удалении пакета
+set -e
+
+case "$1" in
+    remove|deconfigure)
+        DEFS=/usr/share/applications/defaults.list
+        if [ -f "$DEFS" ]; then
+            sed -i '/=wopi-client\.desktop$/d' "$DEFS"
+        fi
+        rm -f /usr/share/applications/wopi-client.desktop
+        ;;
+esac
+
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database /usr/share/applications || true
+fi
+
+exit 0
